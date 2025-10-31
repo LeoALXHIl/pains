@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Monitor LDR — Luminosidade</title>
+<style>
+  :root{--bg:#f6f8fb;--card:#fff;--accent:#ffb020;--muted:#6b7280}
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Arial}
+  body{display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,#eef2f7,#f6f8fb);padding:24px}
+  .wrap{width:100%;max-width:920px}
+  .card{background:var(--card);border-radius:12px;padding:18px;box-shadow:0 6px 30px rgba(15,23,42,0.08)}
+  header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  h1{margin:0;font-size:20px}
+  p.lead{margin:0;color:var(--muted);font-size:13px}
+  .grid{display:grid;grid-template-columns:1fr 320px;gap:16px;margin-top:14px}
+  .big{font-weight:700;font-size:52px;color:var(--accent);letter-spacing:0.3px}
+  .sub{color:var(--muted);font-size:13px}
+  #spark{width:100%;height:56px;background:transparent;margin-top:12px}
+  .history{max-height:260px;overflow:auto;margin-top:12px}
+  .hist-item{display:flex;justify-content:space-between;padding:8px;border-radius:8px;background:#fbfbfd;margin-bottom:8px}
+  .controls{display:flex;gap:8px}
+  .btn{border:1px solid #e6e9ef;padding:8px 10px;border-radius:8px;background:white;cursor:pointer}
+  @media (max-width:780px){.grid{grid-template-columns:1fr}.big{font-size:40px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <header>
+      <div>
+        <h1>Monitor de Luminosidade (LDR)</h1>
+        <p class="lead">Leituras em tempo real do seu ESP32 enviando para <code>/luminosidade</code></p>
+      </div>
+      <div class="controls">
+        <button id="refresh" class="btn">Atualizar</button>
+        <button id="copy" class="btn">Copiar valor</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <main>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <div>
+            <div id="value" class="big">—</div>
+            <div id="unit" class="sub">Valor bruto (0-4095)</div>
+          </div>
+          <div style="text-align:right">
+            <div id="status" class="sub">Conectando...</div>
+            <div id="ts" class="sub" style="margin-top:8px"></div>
+          </div>
+        </div>
+
+        <canvas id="spark"></canvas>
+
+        <div class="history" id="history"></div>
+      </main>
+
+      <aside>
+        <div style="margin-bottom:8px"><strong>Detalhes</strong></div>
+        <div class="sub">Banco: <code>ldr-sensor-luminosidade-default-rtdb</code></div>
+        <div class="sub" style="margin-top:8px">Caminho: <code>/luminosidade</code></div>
+        <hr style="margin:12px 0;border:none;border-top:1px solid #f0f2f6">
+        <div style="color:var(--muted);font-size:13px">Últimas leituras (mais recentes no topo)</div>
+        <div id="mini" style="margin-top:8px;color:var(--muted)"></div>
+      </aside>
+    </div>
+
+    <footer style="margin-top:12px;text-align:center;color:var(--muted);font-size:12px">Atualiza a cada 5s — para funcionar seu Realtime DB precisa permitir leitura (regras).</footer>
+  </div>
+</div>
+
+<script>
+  // URL retirada do código Thonny que você postou
+  const FIREBASE_DATABASE_URL = "https://espproject23-default-rtdb.firebaseio.com/";
+  const ENDPOINT = FIREBASE_DATABASE_URL + "/luminosidade.json"; // .json para REST
+
+  // UI refs
+  const valueEl = document.getElementById('value');
+  const statusEl = document.getElementById('status');
+  const tsEl = document.getElementById('ts');
+  const historyEl = document.getElementById('history');
+  const miniEl = document.getElementById('mini');
+  const refreshBtn = document.getElementById('refresh');
+  const copyBtn = document.getElementById('copy');
+
+  // Buffer para sparkline/histórico
+  const buffer = [];
+  const MAX = 40;
+
+  const canvas = document.getElementById('spark');
+  const ctx = canvas.getContext('2d');
+  function resize(){
+    const dpr = window.devicePixelRatio||1;
+    canvas.width = canvas.clientWidth * dpr;
+    canvas.height = 56 * dpr;
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    draw();
+  }
+  window.addEventListener('resize', resize);
+
+  function draw(){
+    const w = canvas.clientWidth; const h = 56;
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    if(buffer.length===0) return;
+    const vals = buffer.map(p=>p.v);
+    const min = Math.min(...vals); const max = Math.max(...vals); const range = (max-min)||1;
+    ctx.beginPath(); ctx.lineWidth=2; ctx.strokeStyle='rgba(255,176,32,0.95)';
+    buffer.forEach((p,i)=>{ const x=(i/(MAX-1))*w; const y=h-((p.v-min)/range)*h; if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
+    ctx.stroke(); ctx.lineTo(w,h); ctx.lineTo(0,h); ctx.closePath(); ctx.fillStyle='rgba(255,176,32,0.12)'; ctx.fill();
+  }
+
+  function add(val,ts){ buffer.push({v:val,ts}); if(buffer.length>MAX) buffer.shift(); renderHistory(); draw(); }
+  function renderHistory(){ historyEl.innerHTML=''; miniEl.innerHTML=''; const items=[...buffer].reverse(); items.forEach(p=>{ const d=document.createElement('div'); d.className='hist-item'; d.innerHTML=`<div>${p.v}</div><div class="sub">${new Date(p.ts).toLocaleTimeString()}</div>`; historyEl.appendChild(d); }); miniEl.textContent = items.slice(0,6).map(i=>i.v).join(' · '); }
+
+  async function fetchNow(){
+    try{
+      statusEl.textContent = 'Buscando...';
+      const res = await fetch(ENDPOINT, {cache:'no-store'});
+      if(!res.ok) throw new Error(res.status+'');
+      const data = await res.json();
+
+      // Estruturas possíveis: objeto {valor_atual:123} ou número
+      let val = null; let ts = Date.now();
+      if(data === null){ valueEl.textContent='Sem dados'; statusEl.textContent='Sem dados'; return; }
+      if(typeof data === 'number' || typeof data === 'string'){ val=Number(data); }
+      else if(typeof data === 'object'){
+        // Esta é a chave que nosso main.py está enviando
+        if('valor_atual' in data) val = Number(data.valor_atual);
+        // Esta é a chave que nosso main.py está enviando
+        if('timestamp' in data) ts = Number(data.timestamp); 
+        
+        if(val===null){ if('valor' in data) val=Number(data.valor); if('value' in data) val=Number(data.value); }
+      }
+
+      if(val===null || Number.isNaN(val)){
+        valueEl.textContent = JSON.stringify(data);
+      } else {
+        valueEl.textContent = val;
+        tsEl.textContent = new Date(ts).toLocaleString();
+        add(val,ts);
+      }
+      statusEl.textContent = 'OK';
+    }catch(e){
+      console.error('fetch error',e); statusEl.textContent = 'Erro ao buscar';
+    }
+  }
+
+  // Controls
+  refreshBtn.addEventListener('click', ()=> fetchNow());
+  copyBtn.addEventListener('click', ()=>{ const txt=valueEl.textContent||''; navigator.clipboard?.writeText(txt).then(()=>{ copyBtn.textContent='Copiado!'; setTimeout(()=>copyBtn.textContent='Copiar valor',900); }); });
+
+  // Polling
+  fetchNow();
+  setInterval(fetchNow, 5000); // Atualiza a cada 5 segundos
+  setTimeout(resize,60);
+</script>
+</body>
+</html>
